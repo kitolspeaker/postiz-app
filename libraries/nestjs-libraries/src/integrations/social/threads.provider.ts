@@ -12,12 +12,18 @@ import dayjs from 'dayjs';
 import {
   BadBody,
   SocialAbstract,
+  ValidityMedia,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import { capitalize, chunk } from 'lodash';
 import { Plug } from '@gitroom/helpers/decorators/plug.decorator';
 import { Integration } from '@prisma/client';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
+import {
+  readThreadsPublishOptions,
+  ThreadsPollAttachment,
+  ThreadsPublishOptions,
+} from '@gitroom/helpers/utils/threads-publish-options';
 import { ThreadsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/threads.dto';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 
@@ -44,6 +50,19 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   dto = ThreadsDto;
   maxLength() {
     return 500;
+  }
+
+  override async checkValidity(
+    posts: Array<ValidityMedia[]>,
+    settings: ThreadsPublishOptions
+  ): Promise<string | true> {
+    try {
+      readThreadsPublishOptions(settings, (posts?.[0]?.length || 0) > 0,
+        this.assetBoolean(settings?.poll_enabled));
+      return true;
+    } catch (error) {
+      return (error as Error).message;
+    }
   }
 
   override handleErrors(body: string):
@@ -271,7 +290,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     message: string,
     isCarouselItem = false,
     replyToId?: string,
-    madeWithAi = false
+    madeWithAi = false,
+    topicTag?: string
   ): Promise<string> {
     const mediaType = hasExtension(media.path, 'mp4')
       ? 'video_url'
@@ -281,6 +301,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       ...(mediaType === 'image_url' ? { image_url: media.path } : {}),
       ...(isCarouselItem ? { is_carousel_item: 'true' } : {}),
       ...(replyToId ? { reply_to_id: replyToId } : {}),
+      ...(topicTag && !isCarouselItem ? { topic_tag: topicTag } : {}),
       // is_made_with_ai is rejected on carousel items, it goes on the carousel
       // container instead
       ...(madeWithAi && !isCarouselItem ? { is_made_with_ai: 'true' } : {}),
@@ -355,12 +376,16 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
     message: string,
     replyToId?: string,
     quoteId?: string,
-    madeWithAi = false
+    madeWithAi = false,
+    topicTag?: string,
+    pollAttachment?: ThreadsPollAttachment
   ): Promise<string> {
     const form = new FormData();
     form.append('media_type', 'TEXT');
     form.append('text', message);
     form.append('access_token', accessToken);
+    if (topicTag) form.append('topic_tag', topicTag);
+    if (pollAttachment) form.append('poll_attachment', JSON.stringify(pollAttachment));
 
     if (madeWithAi) {
       form.append('is_made_with_ai', 'true');
@@ -475,10 +500,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
   async postPending(
     userId: string,
     accessToken: string,
-    postDetails: PostDetails<{
+    postDetails: PostDetails<ThreadsPublishOptions & {
       active_thread_finisher: boolean;
       thread_finisher: string;
-      made_with_ai?: boolean;
     }>[],
     integration: Integration
   ): Promise<PostResponse[]> {
@@ -488,6 +512,14 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
 
     const [firstPost] = postDetails;
     const madeWithAi = this.assetBoolean(firstPost.settings?.made_with_ai);
+    let options: ReturnType<typeof readThreadsPublishOptions>;
+    try {
+      options = readThreadsPublishOptions(firstPost.settings, (firstPost.media?.length || 0) > 0,
+        this.assetBoolean(firstPost.settings?.poll_enabled));
+    } catch (error) {
+      throw new BadBody(this.identifier, '{}', '{}', (error as Error).message);
+    }
+    const { topicTag, pollAttachment } = options;
 
     // Carousels: only create the child containers here, the carousel container
     // itself is created by finalizePost once the children are processed.
@@ -516,6 +548,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
             childIds,
             message: firstPost.message,
             ...(madeWithAi ? { madeWithAi } : {}),
+            ...(topicTag ? { topicTag } : {}),
           },
         },
       ];
@@ -531,7 +564,9 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
             firstPost.message,
             undefined,
             undefined,
-            madeWithAi
+            madeWithAi,
+            topicTag,
+            pollAttachment
           )
         : await this.createSingleMediaContent(
             userId,
@@ -540,7 +575,8 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
             firstPost.message,
             false,
             undefined,
-            madeWithAi
+            madeWithAi,
+            topicTag
           );
 
     return [
@@ -562,6 +598,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       containerId?: string;
       message?: string;
       madeWithAi?: boolean;
+      topicTag?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -608,6 +645,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
       containerId?: string;
       message?: string;
       madeWithAi?: boolean;
+      topicTag?: string;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -620,6 +658,7 @@ export class ThreadsProvider extends SocialAbstract implements SocialProvider {
         media_type: 'CAROUSEL',
         children: (pendingData.childIds || []).join(','),
         ...(pendingData.madeWithAi ? { is_made_with_ai: 'true' } : {}),
+        ...(pendingData.topicTag ? { topic_tag: pendingData.topicTag } : {}),
         access_token: accessToken,
       });
 

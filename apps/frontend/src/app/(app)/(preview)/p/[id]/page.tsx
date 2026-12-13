@@ -16,6 +16,8 @@ import { CopyClient } from '@gitroom/frontend/components/preview/copy.client';
 import { getT } from '@gitroom/react/translation/get.translation.service.backend';
 import { RenderPreviewDateClient } from '@gitroom/frontend/components/preview/render.preview.date.client';
 import { CreationMethodBadge } from '@gitroom/frontend/components/launches/creation.method.badge';
+import { ThreadsPostCard } from '@gitroom/frontend/components/new-launch/providers/threads/threads.post.card';
+import { parseThreadsShareCard } from '@gitroom/helpers/utils/threads-share-card';
 
 dayjs.extend(utc);
 export const metadata: Metadata = {
@@ -109,7 +111,31 @@ export default async function Auth(
 
         <div className="flex flex-col lg:flex-row gap-[8px]">
           <div className="flex-1 flex flex-col gap-[8px]">
-            {post.map((p: any, index: number) => (
+            {post[0].integration.providerIdentifier === 'threads'
+              ? (
+                <div className="overflow-hidden rounded-[16px] border border-[#e1e1e1] bg-white">
+                  {post.map((p: any, index: number) => {
+                    const isFirst = index === 0;
+                    return (
+                      <ThreadsPostCard
+                        key={String(p.id)}
+                        name={post[0].integration.name}
+                        picture={post[0].integration.picture}
+                        {...parseThreadsShareCard(p.settings, p.image, isFirst)}
+                        showThreadLine={index < post.length - 1}
+                        badge={isFirst ? (
+                          <CreationMethodBadge creationMethod={p.creationMethod} size="md" />
+                        ) : undefined}
+                        content={<PostContentClient
+                          postId={p.id}
+                          html={sanitizePostContent(p.content)}
+                        />}
+                      />
+                    );
+                  })}
+                </div>
+              )
+              : post.map((p: any, index: number) => (
               <div
                 key={String(p.id)}
                 className="bg-newBgColorInner border border-newTableBorder rounded-[12px] p-[20px]"
